@@ -28,6 +28,8 @@ jobs:
         working-directory: ajbarrows.github.io
       - run: npm run build
         working-directory: ajbarrows.github.io
+        env:
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ajbarrows.github.io/dist

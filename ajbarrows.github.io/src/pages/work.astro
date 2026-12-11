@@ -21,10 +21,22 @@ if (validDois.length > 0) {
   try {
     // OpenAlex returns DOIs lowercased as full URLs, so match case-insensitively
     const filter = validDois.map(encodeURIComponent).join("|");
-    const res = await fetch(
-      `https://api.openalex.org/works?filter=doi:${filter}&per-page=50&select=doi,cited_by_count&mailto=anthony.barrows@uvm.edu`
-    );
-    if (res.ok) {
+    // Without a key, requests share a small daily budget with everyone on the same IP,
+    // which on GitHub Actions runners can be exhausted. Set OPENALEX_API_KEY to avoid this.
+    const apiKey = process.env.OPENALEX_API_KEY?.trim();
+    const url =
+      `https://api.openalex.org/works?filter=doi:${filter}&per-page=50&select=doi,cited_by_count` +
+      (apiKey ? `&api_key=${encodeURIComponent(apiKey)}` : "");
+
+    let res = await fetch(url);
+    for (let attempt = 1; attempt <= 2 && (res.status === 429 || res.status >= 500); attempt++) {
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      res = await fetch(url);
+    }
+
+    if (!res.ok) {
+      console.warn(`[work] OpenAlex citation fetch failed: HTTP ${res.status}; building without citation counts`);
+    } else {
       const data = await res.json();
       const byDoi = new Map<string, number>();
       data.results.forEach((item: { doi?: string; cited_by_count?: number }) => {
@@ -36,9 +48,14 @@ if (validDois.length > 0) {
         const count = byDoi.get(doi.toLowerCase());
         if (count != null) citationCounts[doi] = count;
       });
+      const missing = validDois.filter((doi) => citationCounts[doi] == null);
+      if (missing.length > 0) {
+        console.warn(`[work] No OpenAlex citation count for: ${missing.join(", ")}`);
+      }
     }
-  } catch {
-    // citation counts are non-critical; silently skip on failure
+  } catch (err) {
+    // citation counts are non-critical; build without them, but say so in the log
+    console.warn("[work] OpenAlex citation fetch errored; building without citation counts:", err);
   }
 }
 
@@ -101,10 +118,11 @@ const papersWithCitations = papers.map((paper, i) => ({
     </p>
 
     <ol id="papers-list">
-      {papersWithCitations.map((paper) => {
-        const year = paper.citation.match(/\b(20\d{2})\b/)?.[1] ?? "0";
+      {papersWithCitations.map((paper, i) => {
+        // papers arrive sorted newest-first (year, then month), so the reversed index is the date key
+        const dateRank = papersWithCitations.length - i;
         return (
-          <li data-year={year} data-citations={paper.citationCount ?? -1} style="display: flex; gap: 1rem; align-items: flex-start;">
+          <li data-date={dateRank} data-citations={paper.citationCount ?? -1} style="display: flex; gap: 1rem; align-items: flex-start;">
             <div style="width: 100px; flex-shrink: 0;">
               {paper.image && (
                 <a href={paper.href} target="_blank" rel="noopener">
@@ -150,8 +168,8 @@ const papersWithCitations = papers.map((paper, i) => ({
   function sortList(key: "date" | "citations") {
     const items = Array.from(list.querySelectorAll<HTMLLIElement>("li"));
     items.sort((a, b) => {
-      const av = Number(a.dataset[key === "date" ? "year" : "citations"]);
-      const bv = Number(b.dataset[key === "date" ? "year" : "citations"]);
+      const av = Number(a.dataset[key]);
+      const bv = Number(b.dataset[key]);
       return bv - av;
     });
     items.forEach((item) => list.appendChild(item));
